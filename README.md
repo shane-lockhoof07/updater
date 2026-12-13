@@ -70,11 +70,11 @@ job, or undoes it, when it is back.
    apiVersion: kustomize.config.k8s.io/v1beta1
    kind: Kustomization
    resources:
-     - https://github.com/shane-lockhoof07/updater//deploy/k8s/base?ref=v0.1.0
+     - https://github.com/shane-lockhoof07/updater//deploy/k8s/base?ref=v0.1.1
      - enroll-demo.yaml
    images:
      - name: ghcr.io/shane-lockhoof07/updater
-       newTag: v0.1.0
+       newTag: v0.1.1
    configMapGenerator:
      - name: app-updater
        namespace: app-updater
