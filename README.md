@@ -5,6 +5,7 @@ install its newest GitHub release; the updater backs the app up, changes its ima
 watches it, and puts the old version back if the new one doesn't stay healthy.
 
 One updater serves all your apps. It has no web page: each app shows its own button.
+The program, and what it creates in Kubernetes, is called `app-updater`.
 
 **Status:** Kubernetes (made for single-node k3s) works. Docker Compose is planned.
 
@@ -61,9 +62,36 @@ job, or undoes it, when it is back.
    }
    ```
 
-3. Point a kustomize overlay at `deploy/k8s/base`, with your config as the ConfigMap
-   `app-updater` and a fixed version of the updater's image.
-4. For each app, copy `deploy/k8s/enroll-example.yaml` and label its namespace.
+3. Copy `deploy/k8s/enroll-example.yaml` once per app and put in its names. It holds the
+   Role, so it decides what the updater may touch.
+4. Put it all in a folder of your own, with this `kustomization.yaml`:
+
+   ```yaml
+   apiVersion: kustomize.config.k8s.io/v1beta1
+   kind: Kustomization
+   resources:
+     - https://github.com/shane-lockhoof07/updater//deploy/k8s/base?ref=v0.1.0
+     - enroll-demo.yaml
+   images:
+     - name: ghcr.io/shane-lockhoof07/updater
+       newTag: v0.1.0
+   configMapGenerator:
+     - name: app-updater
+       namespace: app-updater
+       files: [config.json]
+   ```
+
+5. Apply it, and let the app's namespace call the updater:
+
+   ```sh
+   kubectl apply -k .
+   kubectl label namespace demo app-updater/enrolled=true
+   kubectl -n app-updater logs deploy/app-updater
+   ```
+
+   After a change to `config.json`, apply again: the updater restarts with it.
+
+To update the updater itself, change both versions above and apply.
 
 The app must run a released version, e.g. `ghcr.io/owner/demo:v1.2.0`. With `:latest`
 the updater can't tell what is running, and says so.
