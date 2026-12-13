@@ -89,7 +89,7 @@ cat > "$tmp/config.json" <<CONFIG
     "kubernetes": {"namespace": "demo", "deployments": ["demo"], "cronjobs": ["demo-cleanup"], "backup_cronjob": "db-backup"} }] }
 CONFIG
 tar -cf - deploy | docker exec -i $P-k3s tar -C /tmp -xf -
-k kustomize /tmp/deploy/k8s/base | sed 's#ghcr.io/.*/app-updater:latest#registry:5000/app-updater:e2e#' | k apply -f - >/dev/null
+k kustomize /tmp/deploy/k8s/base | sed 's#ghcr.io/.*/updater:latest#registry:5000/app-updater:e2e#' | k apply -f - >/dev/null
 k -n app-updater create configmap app-updater --from-file=config.json=/dev/stdin < "$tmp/config.json" >/dev/null
 k apply -f - < deploy/k8s/enroll-example.yaml >/dev/null
 # Only here: the stand-in isn't on the internet.

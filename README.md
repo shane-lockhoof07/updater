@@ -1,4 +1,4 @@
-# app-updater
+# updater
 
 Puts a working **Update** button in self-hosted apps. An app asks the updater to
 install its newest GitHub release; the updater backs the app up, changes its images,
@@ -40,7 +40,7 @@ job, or undoes it, when it is back.
 
 ## Install
 
-1. Make a token for each app: `docker run --rm ghcr.io/shane-lockhoof07/app-updater new-token`.
+1. Make a token for each app: `docker run --rm ghcr.io/shane-lockhoof07/updater new-token`.
    The app gets the token, the config gets the hash.
 2. Write `config.json`:
 

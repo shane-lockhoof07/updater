@@ -58,7 +58,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: app-updater
-          image: ghcr.io/shane-lockhoof07/app-updater:latest
+          image: ghcr.io/shane-lockhoof07/updater:latest
           ports:
             - { name: http, containerPort: 8080 }
           securityContext:
