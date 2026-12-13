@@ -1,0 +1,8 @@
+# The updater without any apps. Your overlay adds the list of apps (a
+# ConfigMap "app-updater" with config.json) and, for each app, what
+# ../enroll-example.yaml shows.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - app-updater.yaml
+  - network-policies.yaml

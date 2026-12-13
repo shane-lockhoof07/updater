@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: app-updater
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# No rights by itself: each enrolled app grants them in its own namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app-updater
+  namespace: app-updater
+---
+# Running jobs, past jobs and holds. Small, but an update that was cut off is
+# only finished (or undone) if this survives.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: app-updater-data
+  namespace: app-updater
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 100Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-updater
+  namespace: app-updater
+spec:
+  type: ClusterIP # never publish this
+  selector: { app: app-updater }
+  ports:
+    - { port: 8080, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-updater
+  namespace: app-updater
+spec:
+  replicas: 1 # one job at a time
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: app-updater }
+  template:
+    metadata:
+      labels: { app: app-updater }
+    spec:
+      serviceAccountName: app-updater
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app-updater
+          image: ghcr.io/shane-lockhoof07/app-updater:latest
+          ports:
+            - { name: http, containerPort: 8080 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: data, mountPath: /data }
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 128Mi, cpu: 500m }
+      volumes:
+        - name: config
+          configMap: { name: app-updater }
+        - name: data
+          persistentVolumeClaim: { claimName: app-updater-data }

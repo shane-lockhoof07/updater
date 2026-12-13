@@ -1,0 +1,58 @@
+# What one app ("demo", in the namespace "demo") grants the updater. Copy it,
+# put in your names, and apply it together with the updater.
+#
+# Know what this gives: whoever can change a Deployment or create a Job in a
+# namespace can read that namespace's secrets. It reaches no other namespace.
+#
+# Also label the app's namespace, so that the app may call the updater:
+#   kubectl label namespace demo app-updater/enrolled=true
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-updater
+  namespace: demo
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [demo] # kubernetes.deployments in the config
+    verbs: [get, patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: [demo-cleanup] # kubernetes.cronjobs, if any
+    verbs: [get, patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: [db-backup] # kubernetes.backup_cronjob
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: app-updater
+  namespace: demo
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: app-updater }
+subjects:
+  - { kind: ServiceAccount, name: app-updater, namespace: app-updater }
+---
+# Only needed if the app's namespace denies outgoing traffic by default.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: to-app-updater
+  namespace: demo
+spec:
+  podSelector:
+    matchLabels: { app: demo }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: app-updater }
+      ports:
+        - { protocol: TCP, port: 8080 }

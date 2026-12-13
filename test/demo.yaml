@@ -1,0 +1,87 @@
+# The app that test/e2e.sh updates. Same shape as a real one: an init
+# container with the app's image, a CronJob with it, and a backup CronJob.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+  labels: { app-updater/enrolled: "true", pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-egress, namespace: demo }
+spec: { podSelector: {}, policyTypes: [Egress] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns, namespace: demo }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress: [{ ports: [{ protocol: UDP, port: 53 }] }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: demo, namespace: demo }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: demo } }
+  template:
+    metadata: { labels: { app: demo } }
+    spec:
+      terminationGracePeriodSeconds: 1
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: migrate
+          image: registry:5000/demo:v1.0.0
+          command: [cat, /version]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      containers:
+        - name: demo
+          image: registry:5000/demo:v1.0.0
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          readinessProbe: { httpGet: { path: /version, port: 8080 }, periodSeconds: 1 }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: demo-cleanup, namespace: demo }
+spec:
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+          containers: [{ name: cleanup, image: "registry:5000/demo:v1.0.0", securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } } }]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: db-backup, namespace: demo }
+spec:
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata: { labels: { app: db-backup } }
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: dump
+              image: registry:5000/demo:v1.0.0
+              command: [sh, -c, 'echo "backup tag=$BACKUP_TAG"']
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bystander, namespace: demo }
+spec:
+  replicas: 0
+  selector: { matchLabels: { app: bystander } }
+  template:
+    metadata: { labels: { app: bystander } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers: [{ name: x, image: "registry:5000/demo:v1.0.0", securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } } }]
