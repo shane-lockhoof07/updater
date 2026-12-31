@@ -79,15 +79,21 @@ type Engine struct {
 }
 
 type check struct {
-	mu    sync.Mutex // one lookup per app at a time
-	list  *release.List
-	err   error
-	tried time.Time
+	mu      sync.Mutex // never held while waiting for GitHub
+	list    *release.List
+	err     error
+	tried   time.Time
+	running chan struct{} // closed when the lookup under way ends; one per app at a time
 }
 
 const (
 	refreshGap = 30 * time.Second // least time between lookups asked for by callers
 	errorAge   = 5 * time.Minute  // a failed lookup is tried again after this
+
+	// How long a page waits for GitHub: for the releases, then for the
+	// update.json of new ones. Apps give the updater about 8 seconds.
+	pageList = 2 * time.Second
+	pagePlan = 4 * time.Second
 )
 
 func New(s *store.Store, r Releases, apps []*config.App, b map[string]Backend, every time.Duration) *Engine {
@@ -110,24 +116,63 @@ func New(s *store.Store, r Releases, apps []*config.App, b map[string]Backend, e
 func (e *Engine) releases(ctx context.Context, app *config.App, maxAge time.Duration) (*release.List, error) {
 	c := e.checks[app.Name]
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.err != nil {
 		maxAge = min(maxAge, errorAge)
 	}
 	if time.Since(c.tried) < maxAge {
+		defer c.mu.Unlock()
 		return c.list, c.err
 	}
-	l, err := e.Releases.List(ctx, app.Repo)
-	if ctx.Err() != nil {
-		return c.list, ctx.Err()
+	if c.running == nil {
+		c.running = make(chan struct{})
+		// Not with the caller's context: the next caller can use the answer
+		// if this one gives up. The client's own time limit ends it.
+		go e.lookup(context.WithoutCancel(ctx), app, c)
 	}
-	c.tried, c.err = time.Now(), err
+	running := c.running
+	c.mu.Unlock()
+	var gaveUp error
+	select {
+	case <-running:
+	case <-ctx.Done():
+		gaveUp = ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gaveUp != nil {
+		return c.list, gaveUp
+	}
+	return c.list, c.err
+}
+
+func (e *Engine) lookup(ctx context.Context, app *config.App, c *check) {
+	l, err := e.Releases.List(ctx, app.Repo)
 	if err != nil {
 		log.Printf("%s: looking up releases: %v", app.Name, err)
-	} else {
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tried, c.err = time.Now(), err
+	if err == nil {
 		c.list = l
 	}
-	return c.list, err
+	close(c.running)
+	c.running = nil
+}
+
+// patient runs f with a time limit, if there is one. Reaching it is reported
+// in words for people.
+func patient(ctx context.Context, limit time.Duration, f func(context.Context) error) error {
+	if limit == 0 {
+		return f(ctx)
+	}
+	lctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := f(lctx)
+	if err != nil && lctx.Err() != nil && ctx.Err() == nil {
+		return errors.New("GitHub is slow to answer; try again in a minute")
+	}
+	return err
 }
 
 // Status is what an app's page shows.
@@ -168,10 +213,12 @@ func Current(containers map[string]string) (release.Version, string) {
 
 func (e *Engine) Status(ctx context.Context, app *config.App) (*Status, error) {
 	// The regular lookup keeps this fresh; a page shouldn't wait for GitHub.
-	return e.status(ctx, app, 2*e.Every)
+	return e.status(ctx, app, 2*e.Every, pageList, pagePlan)
 }
 
-func (e *Engine) status(ctx context.Context, app *config.App, maxAge time.Duration) (*Status, error) {
+// status waits for GitHub no longer than listWait and planWait; 0 is as long
+// as it takes.
+func (e *Engine) status(ctx context.Context, app *config.App, maxAge, listWait, planWait time.Duration) (*Status, error) {
 	st := &Status{App: app.Name}
 	var err error
 	if st.Hold, err = e.Store.Hold(app.Name); err != nil {
@@ -180,7 +227,11 @@ func (e *Engine) status(ctx context.Context, app *config.App, maxAge time.Durati
 	if st.Job, err = e.Store.Last(app.Name); err != nil {
 		return nil, err
 	}
-	l, lerr := e.releases(ctx, app, maxAge)
+	var l *release.List
+	lerr := patient(ctx, listWait, func(ctx context.Context) (err error) {
+		l, err = e.releases(ctx, app, maxAge)
+		return err
+	})
 	if lerr != nil {
 		st.CheckError = lerr.Error()
 	}
@@ -204,7 +255,11 @@ func (e *Engine) status(ctx context.Context, app *config.App, maxAge time.Durati
 		return st, nil
 	}
 	st.Available = cur.Less(l.Latest().Version)
-	p, err := e.Releases.Plan(ctx, app, l, cur)
+	var p *release.Plan
+	err = patient(ctx, planWait, func(ctx context.Context) (err error) {
+		p, err = e.Releases.Plan(ctx, app, l, cur)
+		return err
+	})
 	if err != nil {
 		st.CheckError = err.Error()
 		return st, nil
@@ -235,10 +290,10 @@ type Request struct {
 
 // Submit queues an update to the newest release.
 func (e *Engine) Submit(ctx context.Context, app *config.App, r Request) (*store.Job, error) {
-	st, err := e.status(ctx, app, 2*e.Every)
+	st, err := e.status(ctx, app, 2*e.Every, 0, 0)
 	if err == nil && (st.Latest != r.To || st.CheckError != "") {
 		// A release that just came out may not be known yet.
-		st, err = e.status(ctx, app, refreshGap)
+		st, err = e.status(ctx, app, refreshGap, 0, 0)
 	}
 	if err != nil {
 		return nil, err
