@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -64,7 +65,19 @@ type Hold struct {
 	Reason string    `json:"reason"`
 }
 
-type Store struct{ dir string }
+type Store struct {
+	dir string
+
+	mu   sync.Mutex
+	done map[string]kept // finished jobs already read, by file name
+}
+
+// kept is a finished job, and what its file looked like when it was read.
+type kept struct {
+	mod  time.Time
+	size int64
+	job  *Job
+}
 
 const keepJobs = 20 // per app
 
@@ -76,7 +89,7 @@ func Open(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{dir}, nil
+	return &Store{dir: dir, done: map[string]kept{}}, nil
 }
 
 // write replaces the file in one step: a crash leaves the old or the new one.
@@ -130,20 +143,54 @@ func (s *Store) Job(id string) (*Job, error) {
 	return read[Job](s.jobPath(id))
 }
 
-// Jobs returns every job, oldest first.
+// Jobs returns every job, oldest first. Finished ones are shared between
+// callers and must not be changed. A finished job is read again only if its
+// file changed; one that isn't finished is read each time.
 func (s *Store) Jobs() ([]*Job, error) {
-	files, err := filepath.Glob(filepath.Join(s.dir, "jobs", "*.json"))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := filepath.Join(s.dir, "jobs")
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []*Job
+	there := map[string]bool{}
 	for _, f := range files {
-		j, err := read[Job](f)
+		name := f.Name()
+		if filepath.Ext(name) != ".json" {
+			continue
+		}
+		// Before reading: if the file is replaced in between, it won't match
+		// next time.
+		fi, err := f.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		there[name] = true
+		if k, ok := s.done[name]; ok && k.size == fi.Size() && k.mod.Equal(fi.ModTime()) {
+			out = append(out, k.job)
+			continue
+		}
+		delete(s.done, name)
+		j, err := read[Job](filepath.Join(dir, name))
 		if err != nil {
 			return nil, err // a job we can't read may be half done: don't guess
 		}
-		if j != nil {
-			out = append(out, j)
+		if j == nil {
+			continue
+		}
+		if j.Phase == Done {
+			s.done[name] = kept{fi.ModTime(), fi.Size(), j}
+		}
+		out = append(out, j)
+	}
+	for name := range s.done {
+		if !there[name] {
+			delete(s.done, name)
 		}
 	}
 	sort.SliceStable(out, func(i, k int) bool { return out[i].Created.Before(out[k].Created) })
